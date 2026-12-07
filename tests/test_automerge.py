@@ -41,7 +41,8 @@ gh() {
       *) echo "unexpected argument: $2" >&2; return 17 ;;
     esac
   elif [[ "$1 $2" == "pr view" ]]; then
-    printf '%s\n' "$MOCK_ARMED"
+    jq -nr --arg oid "$MOCK_ARMED_HEAD" --argjson armed "$MOCK_ARMED" \
+      '{headRefOid: $oid, autoMergeRequest: (if $armed then {} else null end)} | '"$7"
   elif [[ "$1 $2" == "pr merge" ]]; then
     printf 'MERGE %s\n' "$*"
   else
@@ -55,7 +56,8 @@ gh() {
 class AutoMergeStepTests(unittest.TestCase):
     def run_step(self, *, branch="renovate/lock-file-maintenance", armed=False,
                  head=HEAD, parents=None, candidate_tree=BASE_TREE,
-                 mergeable=True, labels=("automerge",), live_base=BASE):
+                 mergeable=True, labels=("automerge",), live_base=BASE,
+                 armed_head=HEAD):
         if parents is None:
             parents = (BASE, HEAD)
         env = dict(
@@ -69,6 +71,7 @@ class AutoMergeStepTests(unittest.TestCase):
             MOCK_LIVE_BASE=live_base,
             MOCK_CANDIDATE=CANDIDATE,
             MOCK_ARMED=str(armed).lower(),
+            MOCK_ARMED_HEAD=armed_head,
             MOCK_PR=json.dumps({
                 "state": "open", "head": {"sha": head}, "base": {"sha": BASE, "ref": "main"},
                 "mergeable": mergeable, "merge_commit_sha": CANDIDATE,
@@ -101,6 +104,10 @@ class AutoMergeStepTests(unittest.TestCase):
         output = self.run_step(armed=True)
         self.assertIn("MERGE pr merge --disable-auto", output)
         self.assertNotIn("--auto --squash", output)
+
+    def test_different_armed_head_is_not_disarmed(self):
+        output = self.run_step(armed=True, armed_head=OTHER_TREE)
+        self.assertNotIn("MERGE", output)
 
     def test_real_lockfile_changes_arm_exact_head(self):
         output = self.run_step(candidate_tree=OTHER_TREE)

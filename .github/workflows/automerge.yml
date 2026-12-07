@@ -82,8 +82,7 @@ jobs:
           github.event.action == 'synchronize' &&
           github.event.sender.login != 'renovate[bot]'
         run: |
-          if [[ "$(gh pr view "$PR_URL" --json autoMergeRequest,headRefOid --jq \
-                ".headRefOid == \"$PR_HEAD_SHA\" and .autoMergeRequest != null")" == "true" ]]; then
+          if [[ "$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')" == "true" ]]; then
             gh pr merge --disable-auto "$PR_URL"
           fi
         env:
@@ -158,7 +157,8 @@ jobs:
             else
               # Keep the PR open: closing it alone lets Renovate recreate it from the
               # same retained branch. Future real changes can still trigger this job.
-              if [[ "$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')" == "true" ]]; then
+              if [[ "$(gh pr view "$PR_URL" --json autoMergeRequest,headRefOid --jq \
+                ".headRefOid == \"$PR_HEAD_SHA\" and .autoMergeRequest != null")" == "true" ]]; then
                 gh pr merge --disable-auto "$PR_URL"
               fi
               echo "::warning::Lockfile maintenance would change no files. Skipped squash auto-merge and left the PR open to prevent a recreate loop. Review the branch before any cleanup."
