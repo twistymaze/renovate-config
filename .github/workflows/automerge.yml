@@ -82,7 +82,8 @@ jobs:
           github.event.action == 'synchronize' &&
           github.event.sender.login != 'renovate[bot]'
         run: |
-          if [[ "$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')" == "true" ]]; then
+          if [[ "$(gh pr view "$PR_URL" --json autoMergeRequest,headRefOid --jq \
+                ".headRefOid == \"$PR_HEAD_SHA\" and .autoMergeRequest != null")" == "true" ]]; then
             gh pr merge --disable-auto "$PR_URL"
           fi
         env:
@@ -93,8 +94,83 @@ jobs:
         if: >
           github.event.action != 'synchronize' ||
           github.event.sender.login == 'renovate[bot]'
-        run: gh pr merge --auto --squash --match-head-commit "$PR_HEAD_SHA" "$PR_URL"
+        shell: bash
+        run: |
+          # Scope this backstop to Renovate's conventional lockfile-maintenance branch.
+          if [[ "${PR_HEAD_REF##*/}" != "lock-file-maintenance" ]]; then
+            gh pr merge --auto --squash --match-head-commit "$PR_HEAD_SHA" "$PR_URL"
+            exit 0
+          fi
+
+          pr_endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"
+          # GitHub can return mergeable=null while it calculates the test merge.
+          # A PR diff is against the merge base, not the result of merging today.
+          for delay in 0 2 4 8; do
+            if (( delay )); then sleep "$delay"; fi
+            pr=$(gh api "$pr_endpoint")
+            if ! jq -e --arg head "$PR_HEAD_SHA" '
+              .state == "open" and .head.sha == $head and
+              .user.login == "renovate[bot]" and
+              ([.labels[].name] | index("automerge") != null and index("manual-review") == null)
+            ' <<<"$pr" >/dev/null; then
+              echo "::notice::The pull request changed or is no longer eligible; not changing auto-merge."
+              exit 0
+            fi
+
+            read -r base mergeable candidate < <(
+              jq -r '[.base.sha, (.mergeable | tostring), (.merge_commit_sha // "-")] | @tsv' <<<"$pr"
+            )
+            if [[ "$mergeable" != "true" || ! "$candidate" =~ ^[0-9a-f]{40}$ ]]; then
+              continue
+            fi
+            # Refuse stale or non-test commits. Require exactly the current base and
+            # expected PR head, in GitHub's test-merge parent order.
+            if ! test_merge=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$candidate"); then
+              continue
+            fi
+            if ! jq -e --arg base "$base" --arg head "$PR_HEAD_SHA" --arg sha "$candidate" '
+              .sha == $sha and ([.parents[].sha] == [$base, $head])
+            ' <<<"$test_merge" >/dev/null; then
+              continue
+            fi
+
+            base_commit=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$base")
+            base_tree=$(jq -er '.tree.sha | select(test("^[0-9a-f]{40}$"))' <<<"$base_commit")
+            candidate_tree=$(jq -er '.tree.sha | select(test("^[0-9a-f]{40}$"))' <<<"$test_merge")
+            # Check the live base ref as well, not only the PR's mergeability snapshot.
+            base_ref=$(jq -er '.base.ref | select(length > 0) | @uri' <<<"$pr")
+            live_base=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$base_ref" --jq '.object.sha')
+            if [[ "$live_base" != "$base" ]]; then
+              continue
+            fi
+            # Recheck the candidate and eligibility before changing any merge setting.
+            latest=$(gh api "$pr_endpoint")
+            if ! jq -e --arg head "$PR_HEAD_SHA" --arg base "$base" --arg merge "$candidate" '
+              .state == "open" and .head.sha == $head and .base.sha == $base and
+              .mergeable == true and .merge_commit_sha == $merge and
+              ([.labels[].name] | index("automerge") != null and index("manual-review") == null)
+            ' <<<"$latest" >/dev/null; then
+              continue
+            fi
+
+            if [[ "$base_tree" != "$candidate_tree" ]]; then
+              gh pr merge --auto --squash --match-head-commit "$PR_HEAD_SHA" "$PR_URL"
+            else
+              # Keep the PR open: closing it alone lets Renovate recreate it from the
+              # same retained branch. Future real changes can still trigger this job.
+              if [[ "$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')" == "true" ]]; then
+                gh pr merge --disable-auto "$PR_URL"
+              fi
+              echo "::warning::Lockfile maintenance would change no files. Skipped squash auto-merge and left the PR open to prevent a recreate loop. Review the branch before any cleanup."
+            fi
+            exit 0
+          done
+
+          # A later synchronize event or a manual rerun can repeat verification.
+          echo "::warning::Could not verify a current lockfile test merge. This run did not change auto-merge; re-run after GitHub computes mergeability."
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.automerge-token || github.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
