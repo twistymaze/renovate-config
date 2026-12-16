@@ -1,29 +1,32 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["local>twistymaze/renovate-config:default"],
+  "automergeType": "pr",
+  "automergeStrategy": "squash",
+  "platformAutomerge": true,
   "vulnerabilityAlerts": {
-    "description": "Security fixes: auto-merge via label, no assignee",
-    "addLabels": ["automerge"],
+    "description": "Security fixes: native Renovate auto-merge, no assignee",
+    "automerge": true,
     "assignees": []
   },
   "packageRules": [
     {
-      "description": "GitHub Actions major updates: auto-merge via label, no assignee",
+      "description": "GitHub Actions major updates: native Renovate auto-merge, no assignee",
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["major"],
-      "addLabels": ["automerge"],
+      "automerge": true,
       "assignees": []
     },
     {
-      "description": "Non-major: auto-merge via label, no assignee (avoid notification spam)",
+      "description": "Non-major: native Renovate auto-merge, no assignee (avoid notification spam)",
       "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
-      "addLabels": ["automerge"],
+      "automerge": true,
       "assignees": []
     },
     {
-      "description": "Lock file maintenance: auto-merge via label, no assignee",
+      "description": "Lock file maintenance: native Renovate auto-merge, no assignee",
       "matchUpdateTypes": ["lockFileMaintenance"],
-      "addLabels": ["automerge"],
+      "automerge": true,
       "assignees": []
     }
   ]
